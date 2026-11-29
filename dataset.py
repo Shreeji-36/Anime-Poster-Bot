@@ -46,7 +46,8 @@ BUTTON_PRESETS = ["WATCH NOW", "WATCH TRAILER", "STREAM NOW", "PLAY NOW", "DOWNL
 # ======================================================================
 # 0. fonts  (downloaded once; posters 8/11/13/14 do not fetch their own)
 # ======================================================================
-_GF = "https://raw.githubusercontent.com/google/fonts/main/ofl/"
+_GF = "https://raw.githubusercontent.com/google/fonts/main/"
+_GF_LICENSE_DIRS = ("ofl", "apache", "ufl")      # google/fonts keeps every font in a folder named after its licence
 # (google-fonts folder, remote file name, local file name, folder(s) it must exist in)
 _FONTS = [
     ("poppins", f"Poppins-{w}.ttf", f"Poppins-{w}.ttf", "both")
@@ -56,7 +57,6 @@ _FONTS = [
     ("lora", "Lora[wght].ttf", "Lora-Variable.ttf", "tpl"),                      # poster 8
     ("poppins", "Poppins-LightItalic.ttf", "Poppins-LightItalic.ttf", "tpl"),    # style 10 synopsis
     ("poppins", "Poppins-Light.ttf", "Poppins-Light.ttf", "tpl"),                # style 9
-    ("yellowtail", "Yellowtail-Regular.ttf", "Yellowtail-Regular.ttf", "tpl"),   # style 9 (script watermark)
     ("anton", "Anton-Regular.ttf", "Anton-Regular.ttf", "tpl"),                  # poster 8
     ("bebasneue", "BebasNeue-Regular.ttf", "BebasNeue-Regular.ttf", "tpl"),     # poster 8 heading
     ("notosansjp", "NotoSansJP[wght].ttf", "NotoSansJP-Variable.ttf", "tpl"),    # poster 8 (native title)
@@ -78,11 +78,17 @@ def ensure_fonts() -> list[str]:
         for dest in dests:
             if dest.exists() and dest.stat().st_size > 10_000:
                 continue
-            try:
-                url = _GF + folder + "/" + urllib.parse.quote(remote, safe="")
-                urllib.request.urlretrieve(url, dest)
-            except Exception as e:
-                log.warning("font %s not downloaded: %s", local, e)
+            err = None
+            for lic in _GF_LICENSE_DIRS:             # a wrong licence folder is just a 404: try the next one
+                try:
+                    url = _GF + lic + "/" + folder + "/" + urllib.parse.quote(remote, safe="")
+                    urllib.request.urlretrieve(url, dest)
+                    err = None
+                    break
+                except Exception as e:
+                    err = e
+            if err is not None:
+                log.warning("font %s not downloaded: %s", local, err)
                 missing.append(local)
     return missing
 
