@@ -1,12 +1,12 @@
-"""poster9 - "Glass card" look: black header with a script watermark, banner strip, red nebula synopsis + rating panel,
-full-height art on the right and a frosted glass card (title, season, genre chips, watermark) with two thumbnails.
+"""poster9 - "Glass card" look: black header with a tagline, banner strip, red nebula synopsis + rating panel,
+full-height art on the right and a frosted glass card (title, genre chips, big script watermark) with two thumbnails.
 
 create_poster(raw, poster_bytes, banner_bytes, brand="", thumbs=())  ->  BytesIO (PNG, 2048 x 1152)
 
  raw           AniList-shaped dict of the title (anime, movie and tv show all use the same keys)
  poster_bytes  the chosen poster (it is the big art on the right)
  banner_bytes  the banner strip on the left (falls back to a crop of the poster)
- brand         the user's watermark: script text top-left AND the small line inside the card
+ brand         the user's watermark: the big script text at the bottom of the glass card
  thumbs        up to two more pictures for the two thumbnails (crops of the poster / banner when there are none)
 
 Everything that is NOT an artwork is drawn here: change a size / a position / a text with the constants right below.
@@ -29,17 +29,22 @@ W, H = 2048, 1152
 LEFT_W = 708                                           # width of the left column
 
 # ------------------------------------------------------------ texts you may want to change
-TAGLINE_LEFT = "A COMPLETE ENTERTAINMENT EXPERIENCE"     # under the script watermark (top-left)
-TAGLINE_RIGHT = "YOUR ULTIMATE ANIME DESTINATION"        # under the X mark (top-right)
+TAGLINE_LEFT = "A COMPLETE ENTERTAINMENT EXPERIENCE"     # top-left (the size is fitted automatically, max TAGLINE_LEFT_SIZE)
+TAGLINE_RIGHT = "YOUR ULTIMATE ANIME DESTINATION"        # under the X mark (fitted to the line below it, max TAGLINE_RIGHT_SIZE)
+TAGLINE_LEFT_SIZE = 24
+TAGLINE_RIGHT_SIZE = 20
+BRAND_SIZE = 56                                          # the watermark in the glass card (shrinks when the name is long)
+X_STYLE = "brush"                                        # the mark under the header: "brush" (rough paint stroke) or "smooth" (clean strokes)
 DEFAULT_BRAND = "Anime Galaxy"                           # used when the user has not set a watermark
 TITLE_MAX_W = 350                                        # width of the title in the card (a longer title wraps to line 2)
 RATING_NOTE = "The ratings are sourced from a trusted {what} information website called {site}"
 
 # ------------------------------------------------------------ fonts
 FONT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts")
-_BASE = "https://raw.githubusercontent.com/google/fonts/main/ofl/"
+REPO_FONT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "fonts")   # <repo>/fonts
+_BASE = "https://raw.githubusercontent.com/google/fonts/main/"
 FONT_FILES = {                                           # style -> (google-fonts folder, file)
-    "script": ("yellowtail", "Yellowtail-Regular.ttf"),  # watermark, top-left   (swap for kaushanscript / playball / courgette ...)
+    "script": (None, "TeXGyreChorus-MediumItalic.otf"),  # the watermark: calligraphic script, shipped IN the repo (fonts/) - no download
     "title": ("anton", "Anton-Regular.ttf"),             # the title in the card
     "bold": ("poppins", "Poppins-Bold.ttf"),
     "regular": ("poppins", "Poppins-Regular.ttf"),
@@ -52,20 +57,33 @@ def ensure_fonts():
     """Download fonts once (blocking - call with asyncio.to_thread)."""
     os.makedirs(FONT_DIR, exist_ok=True)
     for folder, name in FONT_FILES.values():
-        path = os.path.join(FONT_DIR, name)
-        if os.path.exists(path) and os.path.getsize(path) > 10_000:
+        if folder is None or _find(name):                # bundled fonts are never downloaded
             continue
-        try:
-            urllib.request.urlretrieve(f"{_BASE}{folder}/{name}", path)
-        except Exception as e:  # noqa
-            print(f"[fonts] could not download {name}: {e}")
+        for lic in ("ofl", "apache", "ufl"):             # google/fonts keeps fonts in a folder per licence
+            try:
+                urllib.request.urlretrieve(f"{_BASE}{lic}/{folder}/{name}", os.path.join(FONT_DIR, name))
+                break
+            except Exception as e:  # noqa
+                last = e
+        else:
+            print(f"[fonts] could not download {name}: {last}")
+
+
+def _find(name):
+    for d in (FONT_DIR, REPO_FONT_DIR):
+        p = os.path.join(d, name)
+        if os.path.exists(p) and os.path.getsize(p) > 10_000:
+            return p
+    return None
 
 
 @lru_cache(maxsize=64)
 def get_font(style: str, size: int):
-    path = os.path.join(FONT_DIR, FONT_FILES[style][1])
-    if not os.path.exists(path):
+    name = FONT_FILES[style][1]
+    path = _find(name)
+    if path is None:
         ensure_fonts()
+        path = _find(name) or os.path.join(FONT_DIR, name)
     for p in (path, _FALLBACKS.get(style, "DejaVuSans.ttf")):
         try:
             return ImageFont.truetype(p, size)
@@ -138,6 +156,54 @@ def text_w(font, s):
     return font.getlength(s)
 
 
+def fit_font(style, text, max_w, max_size, min_size=12):
+    """the largest size (<= max_size) at which text is not wider than max_w"""
+    size = max_size
+    while size > min_size and text_w(get_font(style, size), text) > max_w:
+        size -= 1
+    return get_font(style, size)
+
+
+def _can_draw(font, text):
+    """True when the font has a glyph for every character (a missing glyph looks exactly like U+FFFF: same box, same width)"""
+    try:
+        nd = (round(font.getlength("\uffff"), 2), font.getbbox("\uffff"))
+        return all((round(font.getlength(ch), 2), font.getbbox(ch)) != nd for ch in set(text) if not ch.isspace())
+    except Exception:
+        return True
+
+
+def brand_font(text, max_w):
+    """the watermark font: the script when it can draw the name, else the bold sans, else DejaVu (wide alphabets)"""
+    for style, start in (("script", BRAND_SIZE), ("bold", 56)):
+        if _can_draw(get_font(style, start), text):
+            return fit_font(style, text, max_w, start, 26)
+    for name in (_find("NotoSansJP-Variable.ttf"), "DejaVuSans-Bold.ttf"):      # Japanese / other alphabets / symbols
+        if not name:
+            continue
+        for size in range(56, 25, -1):
+            try:
+                f = ImageFont.truetype(name, size)
+            except Exception:
+                break
+            if not _can_draw(f, text):
+                break
+            if text_w(f, text) <= max_w or size == 26:
+                return f
+    return fit_font("bold", text, max_w, 56, 26)
+
+
+def glow_text(canvas_rgba, xy, s, font, fill=(255, 255, 255), glow=(255, 255, 255)):
+    """big watermark: soft glow + soft shadow + the text (slightly thickened so it stays readable on a phone)"""
+    m = Image.new("L", canvas_rgba.size, 0)
+    ImageDraw.Draw(m).text(xy, s, font=font, fill=255, anchor="mm", stroke_width=1)
+    shadow = m.filter(ImageFilter.GaussianBlur(5)).point(lambda v: int(v * 0.55))
+    canvas_rgba.paste(Image.new("RGBA", canvas_rgba.size, (0, 0, 0, 255)), (0, 4), shadow)
+    halo = m.filter(ImageFilter.GaussianBlur(9)).point(lambda v: int(v * 0.30))
+    canvas_rgba.paste(Image.new("RGBA", canvas_rgba.size, glow + (255,)), (0, 0), halo)
+    canvas_rgba.paste(Image.new("RGBA", canvas_rgba.size, fill + (255,)), (0, 0), m)
+
+
 def draw_center(d, xy, s, font, fill, anchor="ms"):
     d.text(xy, s, font=font, fill=fill, anchor=anchor)
 
@@ -175,27 +241,6 @@ def _score(raw):
 
 def _kind(raw):
     return raw.get("_kind") or "anime"
-
-
-def _season_line(raw):
-    """SEASON 1 / SEASON 2 ... (from the title), MOVIE, OVA, ONA, SPECIAL ..."""
-    fmt = (raw.get("format") or "").upper()
-    if _kind(raw) == "movie" or fmt == "MOVIE":
-        return "MOVIE"
-    if fmt in ("OVA", "ONA", "SPECIAL", "MUSIC"):
-        return fmt
-    t = raw.get("title") or {}
-    names = [t.get("english"), t.get("romaji")] + list(raw.get("synonyms") or [])
-    for n in filter(None, names):
-        m = re.search(r"(?:season|cour)\s*(\d+)|(\d+)(?:st|nd|rd|th)\s*season", n, re.I)
-        if m:
-            return f"SEASON {m.group(1) or m.group(2)}"
-        if re.search(r"final\s+season", n, re.I):
-            return "FINAL SEASON"
-        m = re.search(r"\s(II|III|IV|V|VI)$", n.strip())
-        if m:
-            return f"SEASON {['', '', 'II', 'III', 'IV', 'V', 'VI'].index(m.group(1))}"
-    return "SEASON 1"
 
 
 def _season_year(raw):
@@ -366,6 +411,36 @@ def brush_x(ov, ox=1408, oy=36, size=64):
     ov.paste(Image.new("RGBA", (size, size), WHITE + (255,)), (ox, oy), m)
 
 
+# ------------------------------------------------------------ the X mark (top-right): two crossing calligraphy strokes
+def smooth_x(canvas_rgba, ox=1403, oy=24, size=76):
+    ss = 6
+    S = size * ss
+    m = Image.new("L", (S, S), 0)
+    d = ImageDraw.Draw(m)
+
+    def stroke(p0, c, p1, rmax, lean):
+        """quadratic bezier drawn with round stamps. The width swells quickly and then tapers to a fine point,
+        like a brush stroke that is pressed down at the start and lifted at the end."""
+        steps = 320
+        for i in range(steps + 1):
+            t = i / steps
+            x = (1 - t) ** 2 * p0[0] + 2 * (1 - t) * t * c[0] + t ** 2 * p1[0]
+            y = (1 - t) ** 2 * p0[1] + 2 * (1 - t) * t * c[1] + t ** 2 * p1[1]
+            w = math.sin(math.pi * min(1.0, t ** lean)) ** 0.7              # lean < 1: thickest early, long fine tail
+            r = (0.55 + (rmax - 0.55) * w) * ss
+            d.ellipse((x * ss - r, y * ss - r, x * ss + r, y * ss + r), fill=255)
+
+    u = size / 76
+    stroke((10 * u, 8 * u), (46 * u, 26 * u), (66 * u, 68 * u), 9.0 * u, 0.80)     # bold stroke, bends gently
+    stroke((67 * u, 7 * u), (28 * u, 30 * u), (8 * u, 68 * u), 5.6 * u, 0.85)      # slimmer stroke, bends the other way
+    m = m.resize((size, size), Image.LANCZOS)
+    full = Image.new("L", canvas_rgba.size, 0)
+    full.paste(m, (ox, oy))
+    shadow = full.filter(ImageFilter.GaussianBlur(4)).point(lambda v: int(v * 0.6))
+    canvas_rgba.paste(Image.new("RGBA", canvas_rgba.size, (0, 0, 0, 255)), (2, 4), shadow)
+    canvas_rgba.paste(Image.new("RGBA", canvas_rgba.size, WHITE + (255,)), (0, 0), full)
+
+
 # ------------------------------------------------------------ outline helper (the ghost season text)
 def outline_text(ov, xy, s, font, color, alpha):
     m = Image.new("L", ov.size, 0)
@@ -446,21 +521,19 @@ def create_poster(raw, poster_bytes, banner_bytes=None, brand="", thumbs=()):
     od = ImageDraw.Draw(ov)
     left_decor(ov)
 
-    # ---- 4. header: script watermark + tagline
-    f_script = get_font("script", 44)
-    while text_w(f_script, brand) > 430 and f_script.size > 20:
-        f_script = get_font("script", f_script.size - 2)
-    od.text((63, 77), brand, font=f_script, fill=WHITE + (255,), anchor="ls")
-    f15 = get_font("regular", 15)
-    od.ellipse((163, 85, 169, 91), fill=WHITE + (255,))
-    od.text((180, 88), TAGLINE_LEFT, font=f15, fill=WHITE + (255,), anchor="lm")
+    # ---- 4. header: the tagline (size fitted to the header)
+    f_tl = fit_font("regular", TAGLINE_LEFT, 560, TAGLINE_LEFT_SIZE, 16)
+    od.ellipse((57, 67 - 5, 67, 67 + 5), fill=WHITE + (255,))
+    od.text((82, 67), TAGLINE_LEFT, font=f_tl, fill=WHITE + (255,), anchor="lm")
 
-    # ---- 5. top-right: brush X, tagline, line
-    brush_x(ov)
-    for cy in (113, 126):
+    # ---- 5. top-right: X mark, tagline fitted to the line under it
+    if X_STYLE != "smooth":
+        brush_x(ov)
+    f_tr = fit_font("regular", TAGLINE_RIGHT, 1735 - 1346, TAGLINE_RIGHT_SIZE, 14)
+    for cy in (112, 125):
         od.ellipse((1328 - 3.5, cy - 3.5, 1328 + 3.5, cy + 3.5), fill=WHITE + (255,))
-    od.text((1341, 116), TAGLINE_RIGHT, font=f15, fill=WHITE + (255,), anchor="lm")
-    od.rounded_rectangle((1328, 134, 1735, 136), 1, fill=WHITE + (255,))
+    od.text((1346, 118), TAGLINE_RIGHT, font=f_tr, fill=WHITE + (255,), anchor="lm")
+    od.rounded_rectangle((1328, 136, 1735, 138), 1, fill=WHITE + (255,))
 
     # ---- 6. season ghost text + arrows + line
     season = _season_year(raw)
@@ -495,10 +568,9 @@ def create_poster(raw, poster_bytes, banner_bytes=None, brand="", thumbs=()):
     # ---- 8. the card text
     f_t = get_font("title", 54)
     tlines = wrap(_title(raw).upper(), f_t, TITLE_MAX_W, 2)              # too long for two lines -> "…"
-    base = 800 if len(tlines) > 1 else 776
+    base = 807 if len(tlines) > 1 else 785
     for i, ln in enumerate(tlines):
         draw_center(od, (1604, base - (len(tlines) - 1 - i) * 51), ln, f_t, WHITE + (255,))
-    draw_center(od, (1601, 830), _season_line(raw), get_font("light", 25), WHITE + (240,))
 
     genres = [g.upper() for g in (raw.get("genres") or [])][:5]
     if len(raw.get("genres") or []) > 5:
@@ -513,7 +585,7 @@ def create_poster(raw, poster_bytes, banner_bytes=None, brand="", thumbs=()):
             continue
         total = sum(c[2] for c in row) + 8 * (len(row) - 1)
         x = 1590 - total / 2
-        top = 839 + ri * 47
+        top = 852 + ri * 47
         for g, f, w, filled in row:
             box = (round(x), top, round(x) + w, top + 41)
             if filled:
@@ -523,14 +595,13 @@ def create_poster(raw, poster_bytes, banner_bytes=None, brand="", thumbs=()):
                 od.rounded_rectangle(box, 20, outline=WHITE + (255,), width=2)
                 od.text(((box[0] + box[2]) / 2, top + 21), g, font=f, fill=WHITE + (255,), anchor="mm")
             x += w + 8
-    od.rounded_rectangle((1535, 979, 1636, 981), 1, fill=WHITE + (255,))
-    f_w = get_font("regular", 17)
-    wm = brand.upper()
-    while text_w(f_w, wm) > 420 and f_w.size > 11:
-        f_w = get_font("regular", f_w.size - 1)
-    draw_center(od, (1597, 1023), wm, f_w, WHITE + (235,), anchor="mm")
-
+    od.rounded_rectangle((1535, 990, 1636, 992), 1, fill=WHITE + (255,))
+    # the watermark: big calligraphic script (a name the script can't draw falls back to a plain bold font)
+    f_b = brand_font(brand, 400)
     canvas.alpha_composite(ov)
+    glow_text(canvas, (1592, 1052), brand, f_b)
+    if X_STYLE == "smooth":
+        smooth_x(canvas)
     canvas = canvas.convert("RGB")
     dock(canvas)
 
