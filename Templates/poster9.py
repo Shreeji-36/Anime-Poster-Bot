@@ -31,9 +31,11 @@ LEFT_W = 708                                           # width of the left colum
 # ------------------------------------------------------------ texts you may want to change
 TAGLINE_LEFT = "A COMPLETE ENTERTAINMENT EXPERIENCE"     # top-left (the size is fitted automatically, max TAGLINE_LEFT_SIZE)
 TAGLINE_RIGHT = "YOUR ULTIMATE ANIME DESTINATION"        # under the X mark (fitted to the line below it, max TAGLINE_RIGHT_SIZE)
-TAGLINE_LEFT_SIZE = 24
-TAGLINE_RIGHT_SIZE = 20
-BRAND_SIZE = 72                                          # the watermark in the glass card (shrinks when the name is long)
+TAGLINE_LEFT_SIZE = 28
+TAGLINE_RIGHT_SIZE = 24
+BRAND_STYLE = "normal"                                   # the watermark in the glass card: "normal" (small plain capitals) or "script" (big calligraphy)
+BRAND_NORMAL_SIZE = 17                                   # size of the "normal" watermark
+BRAND_SIZE = 64                                          # size of the "script" watermark (shrinks when the name is long)
 X_STYLE = "brush"                                        # the mark under the header: "brush" (rough paint stroke) or "smooth" (clean strokes)
 DEFAULT_BRAND = "Anime Galaxy"                           # used when the user has not set a watermark
 TITLE_MAX_W = 350                                        # width of the title in the card (a longer title wraps to line 2)
@@ -171,6 +173,14 @@ def _can_draw(font, text):
         return all((round(font.getlength(ch), 2), font.getbbox(ch)) != nd for ch in set(text) if not ch.isspace())
     except Exception:
         return True
+
+
+def normal_brand_font(text, max_w):
+    """the plain watermark font (Poppins Regular); a name it can't draw falls back like the script one does"""
+    f = fit_font("regular", text, max_w, BRAND_NORMAL_SIZE, 11)
+    if _can_draw(f, text):
+        return f
+    return brand_font(text, max_w)
 
 
 def brand_font(text, max_w):
@@ -597,9 +607,14 @@ def create_poster(raw, poster_bytes, banner_bytes=None, brand="", thumbs=()):
             x += w + 8
     od.rounded_rectangle((1535, 990, 1636, 992), 1, fill=WHITE + (255,))
     # the watermark: big calligraphic script (a name the script can't draw falls back to a plain bold font)
-    f_b = brand_font(brand, 400)
+    if BRAND_STYLE == "script":
+        f_b = brand_font(brand, 400)
     canvas.alpha_composite(ov)
-    glow_text(canvas, (1592, 1052), brand, f_b)
+    if BRAND_STYLE == "script":
+        glow_text(canvas, (1592, 1052), brand, f_b)
+    else:                                                                 # the normal small capitals, like the first version
+        f_n = normal_brand_font(brand.upper(), 420)
+        ImageDraw.Draw(canvas).text((1597, 1033), brand.upper(), font=f_n, fill=WHITE + (235,), anchor="mm")
     if X_STYLE == "smooth":
         smooth_x(canvas)
     canvas = canvas.convert("RGB")
