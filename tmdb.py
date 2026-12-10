@@ -116,8 +116,28 @@ _STATUS = {"Released": "FINISHED", "Ended": "FINISHED", "Returning Series": "REL
 async def load_raw(kind: str, tmdb_id: int) -> dict:
     if kind not in KINDS:
         raise ValueError(kind)
-    d = await _get(f"/{kind}/{int(tmdb_id)}", append_to_response="credits,keywords,external_ids", language="en-US")
+    extra = "release_dates" if kind == "movie" else "content_ratings"          # the age rating (PG-13, TV-MA ...)
+    d = await _get(f"/{kind}/{int(tmdb_id)}", append_to_response=f"credits,keywords,external_ids,{extra}", language="en-US")
     return to_raw(kind, d)
+
+
+def _certification(kind: str, d: dict) -> str:
+    """'PG-13' / 'TV-MA' ... (US first, else the first one TMDB has) - '' when there is none"""
+    found: list[tuple[str, str]] = []
+    if kind == "movie":
+        for c in (d.get("release_dates") or {}).get("results") or []:
+            for rd in c.get("release_dates") or []:
+                if (rd.get("certification") or "").strip():
+                    found.append((c.get("iso_3166_1") or "", rd["certification"].strip()))
+                    break
+    else:
+        for c in (d.get("content_ratings") or {}).get("results") or []:
+            if (c.get("rating") or "").strip():
+                found.append((c.get("iso_3166_1") or "", c["rating"].strip()))
+    for country, cert in found:
+        if country == "US":
+            return cert
+    return found[0][1] if found else ""
 
 
 def to_raw(kind: str, d: dict) -> dict:
@@ -134,9 +154,10 @@ def to_raw(kind: str, d: dict) -> dict:
 
     if kind == "movie":
         runtime, episodes = d.get("runtime") or None, None
-    else:
-        runtime = ((d.get("episode_run_time") or [None])[0]
-                   or (d.get("last_episode_to_air") or {}).get("runtime") or None)
+    else:                                                               # tv: the AVERAGE minutes of one episode
+        times = [int(t) for t in (d.get("episode_run_time") or []) if t]
+        runtime = (round(sum(times) / len(times)) if times
+                   else (d.get("last_episode_to_air") or {}).get("runtime") or None)
         episodes = d.get("number_of_episodes") or None
 
     companies = [c["name"] for c in (d.get("production_companies") or []) if c.get("name")]
@@ -159,6 +180,8 @@ def to_raw(kind: str, d: dict) -> dict:
                    romaji=original if original and original != title and _latin(original) else "",
                    native=original if lang in ("ja", "zh", "cn") and original else ""),
         description=d.get("overview") or d.get("tagline") or "",
+        tagline=(d.get("tagline") or "").strip(),                       # style 8 shows it as the quote
+        certification=_certification(kind, d),
         genres=[g["name"] for g in (d.get("genres") or []) if g.get("name")],
         tags=[dict(name=k, isMediaSpoiler=False, rank=90 - i) for i, k in enumerate(keywords)],
         averageScore=score, meanScore=score, popularity=int(d.get("popularity") or 0),
@@ -197,6 +220,27 @@ async def list_images(kind: str, tmdb_id: int, what: str, lang: str | None = Non
         tag = (it.get("iso_639_1") or "no text").upper()
         out.append((f"TMDB {what} #{n} · {tag}", url))
     return out
+
+
+# ----------------------------------------------------------------------
+# pictures of OTHER titles of the same kind (style 8: the "Continue Watching" row)
+# ----------------------------------------------------------------------
+async def recommendation_images(kind: str, tmdb_id: int, limit: int = 6) -> list[str]:
+    """backdrops (else posters) of the recommended / similar movies or tv shows"""
+    wide, tall = [], []
+    for ep in ("recommendations", "similar"):
+        try:
+            data = await _get(f"/{kind}/{int(tmdb_id)}/{ep}", language="en-US", page=1)
+        except TMDBError:
+            continue
+        for m in data.get("results") or []:
+            if m.get("backdrop_path"):
+                wide.append(_img(m["backdrop_path"], "w780"))
+            elif m.get("poster_path"):
+                tall.append(_img(m["poster_path"], "w500"))
+        if len(wide) + len(tall) >= limit:
+            break
+    return (wide + tall)[:limit]
 
 
 # ----------------------------------------------------------------------
