@@ -33,10 +33,10 @@ K = W / 1672.0                      # the design was measured on a 1672 x 941 pi
 FONT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts")
 F_UI = "Inter-Variable.ttf"                 # menu, buttons, labels, synopsis (upright)
 F_UI_ITALIC = "Inter-Italic-Variable.ttf"   # synopsis + quote
-F_TITLE = "Poppins-BoldItalic.ttf"          # the title: the font of the poster-3 title (Poppins Bold); italic like the design
-F_TITLE_UPRIGHT = "Poppins-Bold.ttf"
+F_TITLE = "Poppins-Bold.ttf"                # the title: exactly the poster-3 title - Poppins Bold, upright
+TITLE_SIZE = 100                            # px - the size poster 3 starts its title with (1920 x 1080 picture)
+TITLE_TRACKING = -0.03                      # letter spacing in em - the same as poster 3
 TITLE_SHRINK_MIN = 1.0                      # 1.0 = the title keeps its size and is cut with "...";  0.8 = may shrink to 80 % first
-TITLE_ITALIC = True                         # False = upright Poppins Bold (exactly the poster-3 look)
 
 # ------------------------------------------------------------------------------------------------ colours
 # the gold / warm parts - these are the ONLY colours the colour themes change (keep them as plain tuples)
@@ -389,14 +389,13 @@ def _label(bg, text: str) -> None:
 
 
 def _title(bg, title: str) -> None:
-    name = F_TITLE if TITLE_ITALIC else F_TITLE_UPRIGHT
-    size = S(97)
-    f = _font(name, size)
-    tr = size * 0.012
+    size = TITLE_SIZE
+    f = _font(F_TITLE, size)
+    tr = TITLE_TRACKING * size
     text = (title or "UNTITLED").upper()
-    while TITLE_SHRINK_MIN < 1.0 and _tw(f, text, tr) > S(772) and size > S(97) * TITLE_SHRINK_MIN:
+    while TITLE_SHRINK_MIN < 1.0 and _tw(f, text, tr) > S(772) and size > TITLE_SIZE * TITLE_SHRINK_MIN:
         size -= 2
-        f, tr = _font(name, size), size * 0.012
+        f, tr = _font(F_TITLE, size), TITLE_TRACKING * size
     t = _ellipsize(f, text, S(772), tr)                                     # ONE line - cut with "..." when it is too long
     _text_shadow(bg, (S(829), S(368)), t, f, WHITE, tracking=tr, blur=8, dy=6, alpha=110)
 
