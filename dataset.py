@@ -1,4 +1,4 @@
-from __future__ import annotations
+from __future__ import annotations
 
 import asyncio
 import gc
@@ -61,6 +61,8 @@ _FONTS = [
     ("bebasneue", "BebasNeue-Regular.ttf", "BebasNeue-Regular.ttf", "tpl"),     # poster 8 heading
     ("notosansjp", "NotoSansJP[wght].ttf", "NotoSansJP-Variable.ttf", "tpl"),    # poster 8 (native title)
     ("dmserifdisplay", "DMSerifDisplay-Italic.ttf", "DMSerifDisplay-Italic.ttf", "tpl"),
+    ("inter", "Inter[opsz,wght].ttf", "Inter-Variable.ttf", "tpl"),                       # style 8 (menu, buttons, text)
+    ("inter", "Inter-Italic[opsz,wght].ttf", "Inter-Italic-Variable.ttf", "tpl"),         # style 8 (synopsis, quote)
 ]
 
 
@@ -164,7 +166,7 @@ POSTERS: dict[int, PosterStyle] = {p.id: p for p in [
     PosterStyle(5, "Style 5", "1920x1080 · fanart.tv PNG (poster if none)", button=True, character=True),
     PosterStyle(6, "Style 6", "1920x1080 · poster", button=True),
     PosterStyle(7, "Style 7", "1920x1080 · poster", button=True),
-    PosterStyle(8, "Style 8", "Brand lockup + info row, banner", brand=True),
+    PosterStyle(8, "Style 8", "Streaming home: poster + quote card + icon, banner background", brand=True),
     PosterStyle(9, "Style 9", "Glass card, banner + poster, synopsis + rating panel", brand=True),
     PosterStyle(10, "Style 10", "White + pink, big half-circle frame, poster", button=True),
     PosterStyle(11, "Style 11", "Light 1280x720, red block + poster", button=True),
@@ -578,6 +580,9 @@ async def ensure_art(a: Anime, style_id: int, opts: dict | None = None) -> None:
         if not (0 <= idx < len(a.characters)):                  # no PNG (or "cover card" picked) -> AniList poster
             await _need_image(a, "cover")
         return
+    if style_id == 8:
+        await _ensure_art_8(a, o)
+        return
     items = _art_items(a, kind)
     if not items and not getattr(a, f"{kind}s_listed"):         # e.g. AniList has no banner -> look further
         await list_art(a, kind)
@@ -614,6 +619,130 @@ def _thumbs_9(a: Anime, o: dict) -> list:
     items = _art_items(a, "poster")
     chosen = (o.get("pic") or 0) % len(items) if items else 0
     return [a.img_cache[u] for i, (_, u) in enumerate(items) if i != chosen and u in a.img_cache][:2]
+
+
+# ----------------------------------------------------------------------
+# style 8 ("streaming home"): banner = blurred background, poster = the card, a round icon (main character /
+# lead actor) and 4 pictures of OTHER titles of the same kind for the "Continue Watching" row.
+# Everything but the poster is optional: a missing piece is replaced by a crop of what exists, so this never fails a poster.
+# ----------------------------------------------------------------------
+async def _ensure_art_8(a: Anime, o: dict) -> None:
+    try:                                                         # the banner is the background ...
+        items = _art_items(a, "banner")
+        if not items and not a.banners_listed:
+            await list_art(a, "banner")
+            items = _art_items(a, "banner")
+        if items:
+            url = items[(o.get("pic") or 0) % len(items)][1]
+            await _download_art(a, url)
+    except Exception as e:
+        log.warning("style 8: banner not loaded: %s", e)
+    await _need_image(a, "cover")                                # ... the poster is the card (and the background when there is no banner)
+    if not a.cover_bytes and not _art_bytes(a, 8, o):
+        raise NoArt("poster")
+    try:                                                         # icon + cards are nice to have: never let them hold a poster back
+        await asyncio.wait_for(_extras_8(a), timeout=25)
+    except Exception as e:
+        log.warning("style 8: icon / cards skipped (%s)", e)
+
+
+def _icon_url_8(a: Anime) -> str | None:
+    for e in (a.raw.get("characters") or {}).get("edges") or []:
+        u = ((e.get("node") or {}).get("image") or {}).get("large")
+        if u and "default" not in u.rsplit("/", 1)[-1]:
+            return u
+    return None
+
+
+def _small_jpeg(data: bytes | None, max_side: int) -> bytes | None:
+    """picture -> JPEG no bigger than max_side px (keeps the memory of a cached title small)"""
+    if not data:
+        return None
+    try:
+        img = Image.open(io.BytesIO(data))
+        img.draft("RGB", (max_side * 2, max_side * 2))
+        img = img.convert("RGB")
+        img.thumbnail((max_side, max_side), Image.LANCZOS)
+        out = io.BytesIO()
+        img.save(out, "JPEG", quality=90)
+        return out.getvalue()
+    except Exception:
+        return None
+
+
+async def _fetch_small(client: httpx.AsyncClient, url: str | None, max_side: int) -> bytes | None:
+    data = await _get_bytes(client, url)
+    return await asyncio.to_thread(_small_jpeg, data, max_side) if data else None
+
+
+async def _cards_urls_8(a: Anime) -> list[str]:
+    """pictures of other titles of the same kind (anime -> AniList recommendations, movie / tv -> TMDB recommended)"""
+    urls: list[str] = []
+    try:
+        if _is_anime(a):
+            q = """query ($id: Int) { Media(id: $id, type: ANIME) { recommendations(sort: RATING_DESC, perPage: 14) {
+                     nodes { mediaRecommendation { bannerImage coverImage { extraLarge large } } } } } }"""
+            async with httpx.AsyncClient(headers=HEADERS, timeout=25, follow_redirects=True) as client:
+                media = (await _anilist(client, q, {"id": int(a.raw["id"])})).get("Media") or {}
+            wide, tall = [], []
+            for n in (media.get("recommendations") or {}).get("nodes") or []:
+                m = (n or {}).get("mediaRecommendation") or {}
+                ci = m.get("coverImage") or {}
+                if m.get("bannerImage"):
+                    wide.append(m["bannerImage"])
+                elif ci.get("large") or ci.get("extraLarge"):
+                    tall.append(ci.get("large") or ci.get("extraLarge"))
+            urls = (wide + tall)[:4]
+        else:
+            t = a.raw.get("_tmdb") or {}
+            urls = (await tmdb.recommendation_images(t["kind"], t["id"], 4)) if t else []
+    except Exception as e:
+        log.warning("style 8: recommendations not loaded: %s", e)
+    if len(urls) < 4:                                            # not enough: the title's own other pictures
+        try:
+            await list_art(a, "banner")
+            urls += [u for _, u in _art_items(a, "banner")[1:] if u not in urls]
+        except Exception as e:
+            log.warning("style 8: more banners not loaded: %s", e)
+    return urls[:4]
+
+
+async def _extras_8(a: Anime) -> None:
+    if "_style8" in a.img_cache:                                 # already done for this title (colour / watermark changes re-render only)
+        return
+    async with httpx.AsyncClient(headers=HEADERS, timeout=25, follow_redirects=True) as client:
+        async def icon():
+            return await _fetch_small(client, _icon_url_8(a), 500)
+
+        async def cards():
+            urls = await _cards_urls_8(a)
+            got = await asyncio.gather(*[_fetch_small(client, u, 900) for u in urls], return_exceptions=True)
+            return [g for g in got if isinstance(g, bytes)]
+
+        res = await asyncio.gather(icon(), cards(), return_exceptions=True)
+    icon = res[0] if isinstance(res[0], bytes) else None
+    cards = res[1] if isinstance(res[1], list) else []
+    if icon or cards:                                            # nothing arrived (network problem?) -> try again next time
+        a.img_cache["_style8"] = dict(icon=icon, cards=cards)
+
+
+def _quote_8(a: Anime) -> str:
+    """a movie / tv show tagline (TMDB).  Anime has none -> '' (the poster then shows its default line)"""
+    return " ".join(str(a.raw.get("tagline") or "").split())[:110]
+
+
+def _badge_8(a: Anime) -> str:
+    raw = a.raw
+    cert = str(raw.get("certification") or "").strip()
+    if cert:
+        return cert[:9]
+    kind = kind_of(a)
+    if kind == "movie":
+        return "MOVIE"
+    if kind == "tv":
+        return "SERIES"
+    fmt = str(raw.get("format") or "").upper().replace("_", " ")
+    return fmt or "ANIME"
 
 
 def _art_bytes(a: Anime, style_id: int, o: dict) -> bytes | None:
@@ -983,38 +1112,26 @@ def _render_1_7(n, a, o):
 
 
 def _render_8(n, a, o):
+    """Style 8 = Templates/poster8.py: streaming-home look. Every text comes from the title that was searched."""
     mod = _template(n, o.get("theme"))
     r = a.raw
-    t = r.get("title") or {}
+    kind = kind_of(a)
     score = _score(r)
-    url_img = _pil(_art_bytes(a, n, o))                  # the chosen banner
-    meta = mod.PosterMeta(
-        title_english=a.title,
-        title_native=t.get("native") or "",
-        title_romaji=t.get("romaji") or "",
-        synopsis=clean_text(r.get("description"), 420),
-        rating=f"{score / 10:.1f}" if score else "N/A",
-        year=str(_year(r) or "—"),
-        episodes=str(r.get("episodes") or "—"),
-        studio=_studio(r) or "—",
-        genres=", ".join((r.get("genres") or [])[:4]) or "—",
-        image_url=None,
-        brand_top=o["brand"][0], brand_bottom=o["brand"][1],
-        brand_small=(o["brand"][0] + o["brand"][1]),
+    extra = a.img_cache.get("_style8") or {}
+    quote = _quote_8(a)
+    meta = dict(
+        title=a.title,
+        synopsis=clean_text(r.get("description"), 300),
+        genres=(r.get("genres") or [])[:3],
+        rating=f"{score / 10:.1f}" if score else None,
+        runtime=r.get("duration") or None,                          # minutes of one episode (movie: of the whole film)
+        badge=_badge_8(a),
+        label=mod.LABELS.get(kind, mod.LABELS["anime"]),            # POPULAR ANIME / SERIES / MOVIES
+        quote=quote, quote_by=a.title if quote else "",
+        brand=chname.clean(o.get("chname")) or f"{BRAND_TOP} {BRAND_BOTTOM}".strip(),
     )
-    # the template downloads image_url itself; hand it the bytes we already have instead
-    meta.image_url = "memory"
-    with _SOURCE_LOCK:                                   # we swap a module function -> one at a time
-        mod_download = mod._download_image
-        mod._download_image = lambda url, timeout=20: url_img
-        try:
-            with tempfile.TemporaryDirectory() as tmp:
-                out = mod.render_poster(meta, os.path.join(tmp, "p8.png"))
-                img = Image.open(out)
-                img.load()
-                return img.convert("RGB")
-        finally:
-            mod._download_image = mod_download
+    hero = _art_bytes(a, n, o) or a.cover_bytes
+    return mod.render_poster(meta, hero, a.cover_bytes or hero, extra.get("icon"), extra.get("cards") or [])
 
 
 def _render_aniraw(n, a, o):
